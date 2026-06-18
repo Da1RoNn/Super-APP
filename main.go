@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -82,19 +83,79 @@ func createUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(user)
 }
 
-func getUsers(w http.ResponseWriter, r *http.Request) {
+func getUsers(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
+	rows, err := conn.Query(r.Context(), `
+		SELECT id, name, email, created_at
+		FROM users
+	`)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer rows.Close()
 
+	var users []User
+
+	for rows.Next() {
+		var u User
+
+		if err := rows.Scan(
+			&u.ID,
+			&u.Name,
+			&u.Email,
+			&u.CreatedAt,
+		); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		users = append(users, u)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(users)
 }
 
-func getUser(w http.ResponseWriter, r *http.Request) {
+func getUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+
+	userID, err := strconv.Atoi(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	var user User
+
+	err = conn.QueryRow(r.Context(), `
+		SELECT id, name, email, created_at
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(
+		&user.ID,
+		&user.Name,
+		&user.Email,
+		&user.CreatedAt,
+	)
+
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			http.Error(w, "User not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(user)
+}
+
+func updateUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	
 }
 
-func updateUser(w http.ResponseWriter, r *http.Request) {
-	
-}
-
-func deleteUser(w http.ResponseWriter, r *http.Request) {
+func deleteUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	
 }
 
@@ -114,13 +175,21 @@ func main() {
 
 	r.Route("/users", func(r chi.Router) {
 
-	r.Get("/", getUsers)
+	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
+		getUsers(conn, w, r)
+	})
 	r.Post("/", func(w http.ResponseWriter, r *http.Request) {
 		createUser(conn, w, r)
 	})
-	r.Get("/{id}", getUser)
-	r.Put("/{id}", updateUser)
-	r.Delete("/{id}", deleteUser)
+	r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
+		getUser(conn, w, r)
+	})
+	r.Put("/{id}", func(w http.ResponseWriter, r *http.Request) {
+		updateUser(conn, w, r)
+	})
+	r.Delete("/{id}", func(w http.ResponseWriter, r *http.Request) {
+		deleteUser(conn, w, r)
+	})
 	})
 
 	http.ListenAndServe(":6767", r)
