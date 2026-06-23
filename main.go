@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"log"
 	"net/http"
 	"strconv"
@@ -14,7 +15,13 @@ import (
 )
 
 func createConnection(ctx context.Context) (*pgx.Conn, error) {
-	return pgx.Connect(ctx, "postgres://postgres:675389@localhost:5432/postgres")
+	dbURL := os.Getenv("DATABASE_URL")
+
+	if dbURL == "" {
+		log.Fatal("DATABASE_URL не задан")
+	}
+
+	return pgx.Connect(ctx, dbURL)
 }
 
 func createTable(ctx context.Context, conn *pgx.Conn) error {
@@ -227,7 +234,7 @@ func updateUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			http.Error(w, "User не найден", http.StatusNotFound)
+			http.Error(w, "Пользователь не найден", http.StatusNotFound)
 			return
 		}
 
@@ -293,34 +300,34 @@ func main() {
 	r.Use(logger)
 	r.Use(recovery)
 	
-	conn, err := createConnection(ctx)
+	db, err := createConnection(ctx)
 
 	if err != nil {
 		panic(err)
 	}
 
-	defer conn.Close(ctx)
+	defer db.Close(ctx)
 	
-	if err = createTable(ctx, conn); err != nil {
+	if err = createTable(ctx, db); err != nil {
 		panic(err)
 	}
 
 	r.Route("/users", func(r chi.Router) {
 
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
-		getUsers(conn, w, r)
+		getUsers(db, w, r)
 	})
 	r.Post("/", func(w http.ResponseWriter, r *http.Request) {
-		createUser(conn, w, r)
+		createUser(db, w, r)
 	})
 	r.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
-		getUser(conn, w, r)
+		getUser(db, w, r)
 	})
 	r.Put("/{id}", func(w http.ResponseWriter, r *http.Request) {
-		updateUser(conn, w, r)
+		updateUser(db, w, r)
 	})
 	r.Delete("/{id}", func(w http.ResponseWriter, r *http.Request) {
-		deleteUser(conn, w, r)
+		deleteUser(db, w, r)
 	})
 	})
 
