@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,22 +13,37 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func createConnection(ctx context.Context) (*pgx.Conn, error){
-	return pgx.Connect(ctx, "postgres://postgres:675389@Localhost:5432/postgres")
+func createConnection(ctx context.Context) (*pgx.Conn, error) {
+	return pgx.Connect(ctx, "postgres://postgres:675389@localhost:5432/postgres")
 }
 
 func createTable(ctx context.Context, conn *pgx.Conn) error {
 	sqlQuery := `
 	CREATE TABLE IF NOT EXISTS users (
 		id SERIAL PRIMARY KEY,
-		name VARCHAR(100) NOT NULL,
-		email VARCHAR(100) NOT NULL UNIQUE,
+		name VARCHAR(64) NOT NULL,
+		email VARCHAR(128) NOT NULL UNIQUE,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	)
 	`
 	_, err := conn.Exec(ctx, sqlQuery)
 
 	return err
+}
+
+func logger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		next.ServeHTTP(w, r)
+
+		log.Printf(
+			"%s %s %s",
+			r.Method,
+			r.URL.Path,
+			time.Since(start),
+		)
+	})
 }
 
 type User struct {
@@ -41,29 +57,29 @@ func createUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	var user User
 
 	if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
+		http.Error(w, "Неверный JSON", http.StatusBadRequest)
 		return
 	}
 
-	if user.Name == "" {
-		http.Error(w, "name is required", http.StatusBadRequest)
+	if strings.TrimSpace(user.Name) == "" {
+		http.Error(w, "Имя обязательно", http.StatusBadRequest)
 		return
 	}
 
-	if user.Email == "" {
-		http.Error(w, "email is required", http.StatusBadRequest)
+	if strings.TrimSpace(user.Email) == "" {
+		http.Error(w, "Электронная почта обязательна", http.StatusBadRequest)
 		return
 	}
 
 	if !strings.Contains(user.Email, "@") {
-		http.Error(w, "invalid email", http.StatusBadRequest)
+		http.Error(w, "Неверный формат электронной почты", http.StatusBadRequest)
 		return
 	}
 
 	sqlQuery := `
 	INSERT INTO users(name, email)
 	VALUES ($1, $2)
-	RETURNING id
+	RETURNING id, created_at
 	`
 
 	err := conn.QueryRow(
@@ -71,9 +87,17 @@ func createUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 		sqlQuery,
 		user.Name,
 		user.Email,
-	).Scan(&user.ID)
+	).Scan(
+		&user.ID,
+		&user.CreatedAt,
+	)
 
 	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			http.Error(w, "Электронная почта уже существует", http.StatusConflict)
+			return
+		}
+
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -140,7 +164,7 @@ func getUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			http.Error(w, "User not found", http.StatusNotFound)
+			http.Error(w, "Пользователь не найден", http.StatusNotFound)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -156,23 +180,45 @@ func updateUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 
 	userID, err := strconv.Atoi(id)
 	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
+		http.Error(w, "Неверный id", http.StatusBadRequest)
 		return
 	}
 
 	var user User
+
 	if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
+		http.Error(w, "Неверный JSON", http.StatusBadRequest)
 		return
 	}
 
-	err = conn.QueryRow(r.Context(), `
-	UPDATE users
-	SET name = $1,
-		email = $2
-	WHERE id = $3
-	RETURNING id, name, email, created_at
-	`, user.Name, user.Email, userID).Scan(
+	if user.Name == "" {
+		http.Error(w, "Имя обязательно", http.StatusBadRequest)
+		return
+	}
+
+	if user.Email == "" {
+		http.Error(w, "Электронная почта обязательна", http.StatusBadRequest)
+		return
+	}
+
+	if !strings.Contains(user.Email, "@") {
+		http.Error(w, "Неверный email", http.StatusBadRequest)
+		return
+	}
+
+	err = conn.QueryRow(
+		r.Context(),
+		`
+		UPDATE users
+		SET name = $1,
+			email = $2
+		WHERE id = $3
+		RETURNING id, name, email, created_at
+		`,
+		user.Name,
+		user.Email,
+		userID,
+	).Scan(
 		&user.ID,
 		&user.Name,
 		&user.Email,
@@ -181,9 +227,15 @@ func updateUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			http.Error(w, "User not found", http.StatusNotFound)
+			http.Error(w, "User не найден", http.StatusNotFound)
 			return
 		}
+
+		if strings.Contains(err.Error(), "duplicate key") {
+			http.Error(w, "Электронная почта уже существует", http.StatusConflict)
+			return
+		}
+
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -197,7 +249,7 @@ func deleteUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	userID, err := strconv.Atoi(id)
 
 	if err != nil {
-		http.Error(w, "Invalid ID", http.StatusBadRequest)
+		http.Error(w, "Неверный ID", http.StatusBadRequest)
 		return
 	}
 
@@ -212,22 +264,42 @@ func deleteUser(conn *pgx.Conn, w http.ResponseWriter, r *http.Request) {
 	}
 	
 	if res.RowsAffected() == 0 {
-		http.Error(w, "User not found", http.StatusNotFound)
+		http.Error(w, "Пользователь не найден", http.StatusNotFound)
 		return
 	}
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func recovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+		defer func() {
+			if err := recover(); err != nil {
+				log.Println("Ошибка сервера", err)
+				http.Error(w, "Произошла ошибка сервера", http.StatusInternalServerError)
+			}
+		}()
+
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	ctx := context.Background()
 	
 	r := chi.NewRouter()
+
+	r.Use(logger)
+	r.Use(recovery)
 	
 	conn, err := createConnection(ctx)
+
 	if err != nil {
 		panic(err)
 	}
+
+	defer conn.Close(ctx)
 	
 	if err = createTable(ctx, conn); err != nil {
 		panic(err)
@@ -252,5 +324,7 @@ func main() {
 	})
 	})
 
-	http.ListenAndServe(":6767", r)
+	if err := http.ListenAndServe(":6767", r); err != nil {
+		panic(err)
+	}
 }
